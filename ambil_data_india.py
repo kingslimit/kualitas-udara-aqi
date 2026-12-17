@@ -42,8 +42,7 @@ PAUSE = 1.05  # detik antar request, supaya di bawah 60 request/menit
 
 def read_ids(path, limit):
     if not os.path.exists(path):
-        sys.exit(f"File {path} tidak ada. Jalankan cek_lengkap_sejak.py dengan "
-                 f"--sejak-maks dan --sampai-min dulu.")
+        sys.exit(f"File {path} tidak ada. Jalankan cek_kota_india.py dulu.")
     with open(path) as f:
         ids = [int(x) for x in f.read().split() if x.strip().isdigit()]
     ids = list(dict.fromkeys(ids))  # buang duplikat, urutan tetap
@@ -67,8 +66,8 @@ def fetch_location(c, loc_id):
         if name in REQUIRED:
             if name in sensors:
                 dup += 1
-                continue
-            sensors[name] = {"sensor_id": s.get("id"), "units": p.get("units")}
+            sensors.setdefault(name, []).append(
+                {"sensor_id": s.get("id"), "units": p.get("units")})
     d = lambda k: ((loc.get(k) or {}).get("utc") or "")[:10]
     row = {
         "location_id": loc_id, "name": loc.get("name"), "city": city,
@@ -81,7 +80,7 @@ def fetch_location(c, loc_id):
         "datetime_last": d("datetimeLast"),
     }
     for p in PARAMS:
-        row[f"sensor_{p}"] = (sensors.get(p) or {}).get("sensor_id", "")
+        row[f"sensor_{p}"] = ";".join(str(x["sensor_id"]) for x in sensors.get(p, []))
     return {"row": row, "sensors": sensors, "dup": dup}
 
 
@@ -149,7 +148,7 @@ def main():
     print(f"Rentang data: {a.dfrom} s/d {a.dto}")
 
     # --- 1. metadata stasiun (cache supaya tidak diulang) ---
-    loc_cache_path = os.path.join(a.out, ".locations_cache.json")
+    loc_cache_path = os.path.join(a.out, ".locations_cache_v2.json")
     locs = {}
     if os.path.exists(loc_cache_path):
         with open(loc_cache_path, encoding="utf-8") as f:
@@ -166,7 +165,7 @@ def main():
             print(f"\n  lokasi {loc_id}: tidak ditemukan")
             continue
         if info["dup"]:
-            print(f"\n  lokasi {loc_id}: {info['dup']} sensor ganda, dipakai yang pertama")
+            print(f"\n  lokasi {loc_id}: {info['dup']} sensor ganda, semuanya diambil")
         locs[str(loc_id)] = info
         print(f"\r  metadata {n}/{len(todo)} ({n / len(todo) * 100:5.1f}%)",
               end="", flush=True)
@@ -190,10 +189,10 @@ def main():
         if not info:
             continue
         for p in PARAMS:
-            s = info["sensors"].get(p)
-            if s and s.get("sensor_id"):
+            found = [s for s in info["sensors"].get(p, []) if s.get("sensor_id")]
+            for s in found:
                 tasks.append((i, p, s["sensor_id"], s.get("units")))
-            else:
+            if not found:
                 print(f"  peringatan: lokasi {i} tidak punya sensor {p}")
 
     done_path = os.path.join(a.out, ".done_sensors.txt")
@@ -234,7 +233,8 @@ def main():
         except (RuntimeError, requests.RequestException) as e:
             failed.append(t)
             print(f"\n  gagal: lokasi {t[0]} {t[1]} (sensor {t[2]}): {e}")
-        print(f"\r  {n}/{len(pending)} ({n / len(pending) * 100:5.1f}%)  "
+        print(f"\r  stasiun {ids.index(t[0]) + 1}/{len(ids)} | "
+              f"sensor {n}/{len(pending)} ({n / len(pending) * 100:5.1f}%)  "
               f"baris: {total_rows:,}   ", end="", flush=True)
     print()
 

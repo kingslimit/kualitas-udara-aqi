@@ -1,0 +1,926 @@
+=====================================================================
+DOKUMENTASI LENGKAP PROYEK
+KLASIFIKASI KELAYAKAN UDARA HARIAN DI INDIA DENGAN SPARK MLLIB
+Tugas Akhir Big Data UNESA - Kelompok 8
+=====================================================================
+Repo   : https://github.com/kingslimit/kualitas-udara
+Disusun: 16 Desember 2026 (mengacu commit 8a49f17 "hasil"); diperbarui 17 Desember 2026
+
+Dokumen ini ditulis supaya:
+  (a) anggota kelompok bisa memakainya untuk menulis artikel,
+  (b) orang lain yang baru bergabung bisa memahami dan melanjutkan
+      proyek tanpa bertanya dari awal.
+
+Tanda yang dipakai di dokumen ini:
+  [TERVERIFIKASI] = angka tercatat di file hasil_01..04.txt di repo.
+  [HITUNG ULANG]  = angka dari perhitungan ulang terhadap CSV di repo,
+                    BELUM ada skripnya di repo. Cocokkan dulu sebelum
+                    ditulis di artikel resmi.
+  [DUGAAN]        = penjelasan yang masuk akal tetapi belum dibuktikan.
+  [BELUM DIKETAHUI] = memang belum ada jawabannya.
+
+
+=====================================================================
+DAFTAR ISI
+=====================================================================
+  1.  Ringkasan proyek
+  2.  Struktur repo dan fungsi tiap file
+  3.  Sumber data dan lisensi
+  4.  Alur data dari awal sampai akhir (angka per tahap)
+  5.  Penjelasan pembersihan data (skrip 01) dan rumus AQI
+  6.  Hasil analisis Spark SQL (skrip 02)
+  7.  Model Linear SVC (skrip 03)
+  8.  Eksperimen skala data (skrip 04)
+  9.  Indeks AQI per kota 2019-2025 (kota terburuk)
+  10. Cara menjalankan dari nol
+  11. Masalah yang pernah muncul dan solusinya
+  12. Keterbatasan dan temuan yang harus dijujurkan di artikel
+  13. Bekal jika dosen bertanya
+  14. Yang belum dikerjakan dan saran kelanjutan
+  15. Glosarium
+  16. Keamanan dan rujukan
+
+
+=====================================================================
+1. RINGKASAN PROYEK
+=====================================================================
+Pertanyaan yang dijawab:
+  "Apakah udara di suatu stasiun pada suatu hari LAYAK atau TIDAK LAYAK?"
+
+Alur wajib dari panduan dosen:
+  sumber data -> HDFS -> Apache Spark -> Spark MLlib -> evaluasi
+  -> draft artikel
+
+Keputusan utama kelompok:
+  - Data      : OpenAQ API v3, stasiun CPCB (India), data harian,
+                tahun 2019-2022 dan 2025.
+  - Label     : dihitung sendiri dari PM2.5 dengan rumus AQI US EPA
+                (batas revisi 2024).
+                  label 0 = layak       (AQI <= 100, PM2.5 <= 35,4 ug/m3)
+                  label 1 = tidak layak (AQI >= 101)
+  - Fitur     : NO2, O3, SO2, CO, ditambah bulan (sin dan cos).
+                PM2.5 SENGAJA tidak dipakai sebagai fitur karena label
+                dihitung dari PM2.5 (jika dipakai terjadi kebocoran label).
+  - Algoritma : Linear SVC (Spark MLlib), ditentukan dosen.
+  - Pembagian : berdasarkan waktu. Latih 2019-2022, uji 2025.
+  - Metrik    : accuracy, precision, recall, F1 (kelas "tidak layak"), AUC,
+                dibandingkan dengan baseline (selalu menebak kelas mayoritas).
+
+Hasil utama:
+  - Data mentah 258.884 baris; data model 27.146 baris (57 stasiun,
+    35 kota).
+  - Model utama: accuracy 0,733 (baseline 0,645), precision 0,865,
+    recall 0,693, F1 0,770, AUC 0,816.
+  - Musim adalah fitur paling berpengaruh. Tanpa musim, fitur gas lemah.
+  - Kota dengan udara terburuk: Delhi (AQI kota sekitar 185).
+
+Syarat utama dari panduan dosen dan statusnya:
+  - Minimal 3 analisis Spark SQL/DataFrame ........ TERPENUHI (skrip 02)
+  - Klasifikasi biner + 4 metrik .................. TERPENUHI (skrip 03)
+  - Eksperimen skala data ......................... TERPENUHI (skrip 04)
+  - Data > 20.000-50.000 baris .................... TERPENUHI (27.146
+                                                    baris model; 258.884
+                                                    baris mentah)
+  - Sumber dan lisensi didokumentasikan ........... SUMBER ya, LISENSI BELUM
+  - Bukti HDFS (screenshot) ....................... PERLU DIKUMPULKAN
+  - Artikel, presentasi/demo, pembagian kontribusi  BELUM
+
+
+=====================================================================
+2. STRUKTUR REPO DAN FUNGSI TIAP FILE
+=====================================================================
+kualitas-udara/
+  .gitignore
+  docker-compose.yml
+  ambil_data_india.py
+  cek_kota_india.py
+  hasil_01.txt  hasil_02.txt  hasil_03.txt  hasil_04.txt
+  data_in/
+    india_lengkap_sejak.csv
+    india_lengkap_terpilih.csv
+    india_location_ids.txt
+    openaq_locations.csv
+    openaq_measurements.csv
+    openaq_measurements_test.csv
+  scripts/
+    verify_hdfs.py
+    01_bersih_label.py
+    02_analisis.py
+    03_model.py
+    04_skala.py
+
+--- 2.1 Pengumpulan data ---
+
+cek_kota_india.py
+  Mencari kota/stasiun di India yang "lengkap" lewat OpenAQ API v3.
+  Stasiun lengkap = stasiun tetap (bukan mobile) yang punya kelima
+  polutan (pm25, o3, no2, co, so2) dan rentang data mencakup periode
+  yang diminta. Juga menyeragamkan nama kota (Bangalore -> Bengaluru,
+  Gurgaon -> Gurugram, New Delhi -> Delhi, dan seterusnya).
+  Butuh API key di environment variable OPENAQ_API_KEY.
+  Catatan: kata "lengkap" dihitung dari tanggal pertama dan terakhir
+  tiap sensor (metadata), bukan dari data harian yang benar-benar ada.
+  Lihat bagian 12.
+
+ambil_data_india.py
+  Mengunduh data HARIAN lima polutan dari semua stasiun di
+  data_in/india_location_ids.txt. Bisa dilanjutkan kalau terputus
+  (sensor yang selesai dicatat di data_in/.done_sensors.txt), menjaga
+  batas 60 request per menit, dan mencoba ulang sensor yang gagal.
+  Butuh cek_kota_india.py di folder yang sama dan API key.
+  Catatan: komentar di dalam skrip menyebut "cek_lengkap_sejak.py",
+  padahal nama filenya cek_kota_india.py (sisa nama lama).
+
+data_in/india_lengkap_sejak.csv
+  Daftar 99 stasiun beserta tanggal pertama/terakhir tiap sensor
+  (co, no2, o3, pm25, so2) dan lamanya (kolom hari, tahun).
+
+data_in/india_lengkap_terpilih.csv
+  89 stasiun yang akhirnya dipilih untuk diunduh.
+
+data_in/india_location_ids.txt
+  Daftar 89 location_id (satu per baris): 17, 50, 235, 301, 407, 860,
+  2583, 5542, ... sampai 10844. Ini masukan untuk ambil_data_india.py.
+
+data_in/openaq_locations.csv
+  Metadata 89 stasiun: id, nama, kota, provider (semuanya CPCB),
+  pemilik, zona waktu, koordinat, kolom lisensi (KOSONG), tanggal data
+  pertama/terakhir, dan id sensor tiap polutan. 52 kota berbeda.
+
+data_in/openaq_measurements.csv
+  DATA MENTAH: 258.884 baris, format panjang (satu baris = satu sensor
+  pada satu hari). Kolom: location_id, sensor_id, parameter, units,
+  date_local, datetime_utc, datetime_local, value, percent_coverage,
+  observed_count, expected_count. Rentang 2019-01-02 sampai 2025-12-31.
+
+data_in/openaq_measurements_test.csv
+  Hasil uji unduh kecil (595 baris). Tidak dipakai pipeline; aman
+  dihapus.
+
+--- 2.2 Infrastruktur ---
+
+docker-compose.yml
+  Menjalankan tiga container:
+    namenode  (HDFS NameNode, port 9870 dan 9000)
+    datanode  (HDFS DataNode)
+    spark     (Apache Spark 3.5.1 + Python, port 4040)
+  Mount folder:
+    ./data_in -> /data      (namenode dan spark)
+    ./scripts -> /scripts   (spark)
+  Replikasi HDFS = 1 (cukup untuk satu laptop).
+
+.gitignore
+  Mengabaikan __pycache__, *.pyc, .env, *.key, cache unduhan
+  (data_in/.*), dan keluaran Spark lokal.
+
+--- 2.3 Skrip Spark (folder scripts/) ---
+
+verify_hdfs.py
+  Bukti Spark membaca data langsung dari HDFS: mencetak skema, 5 baris
+  pertama, jumlah baris, jumlah stasiun, rentang tanggal, baris per
+  tahun, dan baris per polutan dan satuan.
+
+01_bersih_label.py
+  Membersihkan data, menyeragamkan satuan, menggabung per stasiun-hari,
+  menghitung AQI PM2.5 dan label. Keluaran: Parquet di
+  hdfs://namenode:9000/user/king/airquality/clean_in
+
+02_analisis.py
+  Tiga analisis Spark SQL + korelasi. Keluaran ringkasan per kota:
+  .../airquality/hasil_kota (CSV).
+
+03_model.py
+  Melatih dan mengevaluasi Linear SVC pada lima skenario, menghitung
+  baseline, confusion matrix, dan koefisien.
+
+04_skala.py
+  Mengukur waktu olah dan waktu latih pada subset nyata (1 kota,
+  5 kota, semua stasiun) dan pada data yang digandakan 1x, 10x, 50x,
+  100x. Pengaturan lewat variabel: REPS (ulangan, default 3) dan
+  KS (daftar kelipatan, default "1,10,50,100").
+
+--- 2.4 File hasil ---
+
+hasil_01.txt  keluaran skrip 01 (pembersihan dan label)
+hasil_02.txt  keluaran skrip 02 (analisis)
+hasil_03.txt  keluaran skrip 03 (model)
+hasil_04.txt  keluaran skrip 04 (skala)
+  Semuanya hasil run di Docker/HDFS kelompok (15 Des 2026). Angka untuk
+  artikel harus diambil dari file ini, bukan dari uji lokal.
+
+
+=====================================================================
+3. SUMBER DATA DAN LISENSI
+=====================================================================
+Sumber  : OpenAQ (https://openaq.org), API v3. Data asal: Central
+          Pollution Control Board (CPCB) India dan dinas pengendali
+          polusi negara bagian/kota (misalnya Delhi Pollution Control
+          Committee). Seluruh 89 stasiun berpenyedia "CPCB".
+Granular: harian (rata-rata harian per sensor).
+Polutan : pm25, no2, o3, so2, co.
+
+LISENSI  : BELUM DIKETAHUI. Kolom "licenses" di openaq_locations.csv
+           kosong. Sebelum menulis lisensi di artikel, periksa sendiri
+           syarat penggunaan OpenAQ dan sumber CPCB. Jangan menebak.
+
+Alasan memilih India (dari tahap pemilihan data):
+  Stasiun "lengkap" terbanyak: India 198 stasiun, dibanding Spanyol 74
+  dan Amerika Serikat 58. Indonesia 0 stasiun lengkap; New York hanya 1.
+  (Angka ini dari hasil pengecekan awal kelompok.)
+
+Cakupan data mentah:
+  Baris per tahun : 2019 = 39.203 | 2020 = 69.700 | 2021 = 46.012
+                    2022 = 38.534 | 2025 = 65.435
+  Tahun 2023 dan 2024 TIDAK ADA di data (lihat bagian 12).
+  Stasiun per tahun: 2019 = 85 | 2020 = 85 | 2021 = 82 | 2022 = 83
+                    2025 = 88 [HITUNG ULANG]
+  Baris per polutan dan satuan:
+    co   ppb 12.758   | ug/m3 38.327
+    no2  ppb 13.034   | ug/m3 38.950
+    o3   ug/m3 52.292
+    pm25 ug/m3 51.738
+    so2  ppb 12.699   | ug/m3 39.086
+  Label satuan "ppb" hanya muncul pada data 2025. Lihat bagian 12.
+
+
+=====================================================================
+4. ALUR DATA DARI AWAL SAMPAI AKHIR (ANGKA PER TAHAP)
+=====================================================================
+[TERVERIFIKASI dari hasil_01.txt dan catatan kelompok]
+
+Tahap                        Dibuang     Sisa            Stasiun  Kota
+---------------------------- ----------- --------------- -------- -----
+0  Data mentah               -           258.884 baris   89       52
+1  Duplikat dan nilai kosong 0           258.884         89       52
+2  Nilai tidak wajar         82          258.802         89       52
+3  Coverage harian < 50%     45.627      213.175         89       52
+-  Digabung per stasiun-hari (BUKAN filter, tidak ada yang dibuang)
+                                         84.448 stasiun-hari
+4a Wajib ada PM2.5           41.711      42.737          88       52
+4b Minimal 2 gas             15.591      27.146          57       35
+
+Cara membaca:
+  - Tahap 1-3 menghitung BARIS SENSOR-HARI (satu baris = satu polutan di
+    satu stasiun di satu hari). Total dibuang 45.709 baris.
+  - Penggabungan mengubah satuan menjadi STASIUN-HARI (satu baris =
+    semua polutan stasiun itu di hari itu). 213.175 menjadi 84.448
+    bukan karena ada data dibuang, melainkan karena rata-rata sekitar
+    2,5 baris polutan digabung menjadi satu baris.
+  - Tahap 4a dan 4b menghitung STASIUN-HARI. Total dibuang 57.302.
+    Bukti: 84.448 - 41.711 - 15.591 = 27.146.
+
+Sebaran data model (27.146 baris):
+  Label 0 = 11.019 (40,6%) | Label 1 = 16.127 (59,4%)
+  Per tahun: 2019 = 4.691 | 2020 = 6.454 | 2021 = 3.388 | 2022 = 4.268
+             2025 = 8.345
+  Latih (2019-2022) = 18.801 | Uji (2025) = 8.345
+  Kategori AQI: Sedang 10.143 | Tidak Sehat 7.244 |
+                Tidak Sehat u/ Sensitif 5.986 | Sangat Tidak Sehat 1.991 |
+                Berbahaya 906 | Baik 876
+
+Mengapa stasiun dan kota berkurang:
+  - 4a menghilangkan 1 stasiun (id 17, R K Puram Delhi): tidak punya
+    PM2.5 sama sekali.
+  - 4b menghilangkan 31 stasiun dan 17 kota. Kota yang hilang (semuanya
+    hanya punya 1 stasiun): Ahmedabad, Asansol, Chandrapur, Chennai,
+    Gaya, Greater Noida, Jalandhar, Jodhpur, Kolkata, Ludhiana,
+    Muzaffarnagar, Muzaffarpur, Nashik, Pithampur, Siliguri, Tirupati,
+    Visakhapatnam.
+  - Kota yang hilang BUKAN berarti udaranya bagus; datanya saja tidak
+    memenuhi syarat.
+  - Delhi 25 stasiun menjadi 16; Bengaluru 6 menjadi 4; Hyderabad 6
+    menjadi 2.
+
+Mengapa banyak stasiun-hari gugur di tahap 4 (inti masalahnya):
+  Sensor PM2.5 dan sensor gas di banyak stasiun aktif pada PERIODE YANG
+  BERBEDA, sehingga jarang ada hari ketika keduanya tercatat bersamaan.
+  [HITUNG ULANG]
+    - Dari stasiun-hari tanpa PM2.5 (sekitar 41.700): 98% berada di
+      tahun ketika stasiun itu sama sekali tidak punya PM2.5, dengan
+      jarak tengah +/- 1.209 hari (+/- 3,3 tahun) ke hari PM2.5
+      terdekat. Hanya 1,3% (529) yang bolong pendek (tengah 1 hari,
+      terjauh 74 hari). Sisanya (0,7%) dari stasiun yang tidak punya
+      PM2.5 sama sekali.
+    - Dari hari ber-PM2.5 yang gasnya kurang dari 2 (sekitar 15.600):
+      97,6% berada di tahun ketika stasiun itu tidak pernah punya hari
+      dengan 2 gas, jarak tengah +/- 1.243 hari (+/- 3,4 tahun).
+      Hanya 2,4% (375) yang bolong pendek (tengah 1 hari, terjauh 39
+      hari).
+    - Sebaran jumlah gas pada hari yang punya PM2.5 (42.739 hari):
+        0 gas = 1.611 | 1 gas = 13.978 | 2 gas = 15.683
+        3 gas = 10.397 | 4 gas = 1.070
+      Hari dengan 0-1 gas dibuang (15.589; di skrip 15.591). Selisih
+      kecil karena hitung ulang menyederhanakan batas nilai wajar.
+  Contoh nyata (stasiun 5542, Jalandhar): PM2.5 dan O3 hanya ada di
+  2019-2022; CO, NO2, SO2 hanya ada di 2025. Tidak ada satu hari pun
+  yang punya PM2.5 dan 2 gas sekaligus.
+  Data tidak bisa "ditambal" dari hari sebelum/sesudahnya karena
+  jaraknya tahunan; itu sama dengan mengarang nilai.
+
+
+=====================================================================
+5. PEMBERSIHAN DATA (SKRIP 01) DAN RUMUS AQI
+=====================================================================
+Urutan di scripts/01_bersih_label.py:
+
+ 1. Baca CSV dari HDFS dengan skema eksplisit (11 kolom).
+ 2. Periksa nilai kosong (hasil: nol di semua kolom) dan duplikat
+    dengan kunci (location_id, sensor_id, date_local) (hasil: 0).
+ 3. Seragamkan satuan ke ug/m3 pada 25 C dan 1 atm:
+        ug/m3 = ppb x MW / 24,45
+    dengan MW: NO2 = 46,01 | SO2 = 64,07 | CO = 28,01.
+    O3 dan PM2.5 sudah ug/m3, tidak diubah.
+    CATATAN: lihat bagian 12 (satuan gas 2025 mencurigakan).
+ 4. Buang nilai negatif dan di luar batas wajar (diterapkan SETELAH
+    konversi satuan): PM2.5, NO2, O3 maks 1.000; SO2 maks 2.000;
+    CO maks 60.000. Dibuang: 82 baris (termasuk nilai sampah sampai
+    sekitar 10^25).
+ 5. Filter coverage: percent_coverage dibatasi maksimum 100 (nilai di
+    atas 100 muncul pada data sub-jam), lalu buang yang < 50%
+    (MIN_COVERAGE = 50). Dibuang 45.627 baris.
+    Catatan: 50% (12 dari 24 jam) lebih longgar daripada acuan umum
+    (CPCB 16 jam; EPA 75%). Ini keputusan kelompok, jelaskan di artikel.
+ 6. Long -> wide: kelompokkan per (location_id, date_local), pivot lima
+    polutan, nilai = rata-rata. Jika satu stasiun punya beberapa sensor
+    untuk polutan yang sama di hari yang sama, nilainya dirata-rata.
+ 7. Hitung n_fitur = jumlah gas (NO2, O3, SO2, CO) yang terisi. Pertahankan
+    hanya baris yang punya PM2.5 DAN n_fitur >= MIN_FITUR (= 2).
+ 8. Tambah fitur waktu (tahun, bulan, hari) dan gabungkan metadata
+    stasiun (nama, kota, pemilik, koordinat).
+ 9. Hitung AQI PM2.5 dan label (di bawah).
+10. Simpan sebagai Parquet ke clean_in.
+
+Rumus AQI (US EPA, tabel batas revisi 2024):
+  PM2.5 (rata-rata 24 jam, ug/m3) dipotong ke 1 desimal, lalu:
+      AQI = (Ihi - Ilo) / (BPhi - BPlo) x (C - BPlo) + Ilo
+  dibulatkan ke bilangan bulat. Segmen:
+      0,0   - 9,0   -> AQI   0 -  50   Baik
+      9,1   - 35,4  -> AQI  51 - 100   Sedang
+      35,5  - 55,4  -> AQI 101 - 150   Tidak Sehat u/ Sensitif
+      55,5  - 125,4 -> AQI 151 - 200   Tidak Sehat
+      125,5 - 225,4 -> AQI 201 - 300   Sangat Tidak Sehat
+      225,5 - 325,4 -> AQI 301 - 500   Berbahaya
+  Label 0 (layak) jika AQI <= 100; label 1 (tidak layak) jika AQI >= 101.
+  Batas di atas sudah dicocokkan dengan 40 CFR Part 58 Appendix G,
+  Tabel 2 (revisi 2024), termasuk titik AQI 500 = 325,4 ug/m3.
+  Contoh: PM2.5 = 135,0 -> 99/99,9 x 9,5 + 201 = 210 (Sangat Tidak Sehat).
+
+Mengapa hanya PM2.5 yang dipakai menghitung AQI:
+  Batas AQI untuk gas dibuat untuk rata-rata 1 jam (NO2, SO2) atau
+  8 jam (O3, CO), sedangkan data kita rata-rata harian. Rata-rata 24
+  jam jauh di bawah puncak per jam, sehingga AQI gas dari data harian
+  hampir selalu terlalu rendah. PM2.5 aman karena standar resminya
+  memang 24 jam. Gas hanya dipakai sebagai FITUR model.
+  (Untuk referensi, batas gas EPA: O3 8 jam 0,054/0,070/0,085/0,105
+  ppm; CO 8 jam 4,4/9,4/12,4/15,4 ppm; SO2 1 jam 35/75/185/304 ppb;
+  NO2 1 jam 53/100/360/649 ppb untuk batas atas kategori 1 sampai 4.)
+
+Mengapa AQI US, bukan CPCB:
+  Batas AQI US sudah diverifikasi (EPA 2024) dan lebih mudah dirujuk.
+  Alasan ini harus ditulis di bagian metode artikel.
+
+Kategori dalam bahasa Indonesia yang dipakai di data:
+  Baik, Sedang, Tidak Sehat u/ Sensitif, Tidak Sehat,
+  Sangat Tidak Sehat, Berbahaya.
+
+
+=====================================================================
+6. HASIL ANALISIS SPARK SQL (SKRIP 02)
+=====================================================================
+[TERVERIFIKASI dari hasil_02.txt]
+Data: clean_in (27.146 baris), dilihat sebagai tabel "udara".
+
+Analisis 1 - Peringkat kota (rata-rata PM2.5 dan AQI, minimal 200 hari)
+  Kota        stasiun  hari   rata PM2.5  maks PM2.5  rata AQI
+  Delhi       16       6.396  102,3       600,0       183
+  Lucknow     1        738    93,5        428,0       170
+  Ghaziabad   1        296    84,9        479,0       161
+  Singrauli   1        694    78,7        250,0       152
+  Howrah      2        1.019  71,4        681,0       142
+  (15 kota ditampilkan di hasil_02.txt)
+
+Analisis 2a - Pola musiman (semua tahun)
+  Persen hari tidak layak per bulan:
+    Jan 81,3 | Feb 83,4 | Mar 68,8 | Apr 65,8 | Mei 60,1 | Jun 46,8
+    Jul 23,7 | Agu 24,3 | Sep 28,6 | Okt 67,3 | Nov 85,6 | Des 89,6
+  PM2.5 rata-rata: terendah Juli 28,2; tertinggi Nopember 115,5.
+
+Analisis 2b - Tren per tahun
+  Tahun  hari   rata PM2.5  persen tidak layak
+  2019   4.691  57,2        51,4
+  2020   6.454  55,0        56,7
+  2021   3.388  76,0        69,2
+  2022   4.268  51,2        54,6
+  2025   8.345  69,6        64,5
+  Tren TIDAK monoton dan 2023-2024 kosong, jadi jangan menyimpulkan
+  "udara membaik" atau "memburuk".
+
+Analisis 3a - Sebaran kategori AQI
+  Sedang 37,4% | Tidak Sehat 26,7% | Tidak Sehat u/ Sensitif 22,1% |
+  Sangat Tidak Sehat 7,3% | Berbahaya 3,3% | Baik 3,2%
+
+Analisis 3b - Kota dengan persen hari tidak layak tertinggi
+  (minimal 200 hari): Pali 85,9 | Delhi 79,3 | Lucknow 78,0 |
+  Kota 77,3 | Patna 76,6 | Mandi Gobindgarh 72,7 | Singrauli 71,9 |
+  Ghaziabad 66,6 | Udaipur 65,6 | Ajmer 65,4
+
+Korelasi dengan PM2.5 (baris yang kedua nilainya terisi)
+  NO2 r = 0,538 (n = 14.536) | O3 r = 0,059 (n = 16.918)
+  SO2 r = 0,152 (n = 18.701) | CO r = 0,114 (n = 16.674)
+
+Catatan untuk artikel:
+  - Delhi mendominasi (16 dari 57 stasiun, 6.396 dari 27.146 baris);
+    kota lain umumnya hanya 1 stasiun.
+  - Pola musim sangat kuat (Juli 23,7% vs Desember 89,6%).
+  - Korelasi gas dengan PM2.5 lemah, kecuali NO2.
+
+
+=====================================================================
+7. MODEL LINEAR SVC (SKRIP 03)
+=====================================================================
+[TERVERIFIKASI dari hasil_03.txt]
+
+Apa itu Linear SVC: klasifier biner yang mencari bidang pemisah
+antara kelas "layak" dan "tidak layak" dengan margin selebar mungkin
+(hinge loss + regularisasi).
+
+Fitur  : no2, o3, so2, co  + bulan_sin, bulan_cos
+         bulan_sin = sin(2 x pi x bulan / 12), bulan_cos = cos(...)
+         (bulan dibuat melingkar karena Desember dan Januari sama-sama
+         musim dingin).
+Label  : 0 layak, 1 tidak layak.
+Pipeline (semuanya di-fit HANYA pada data latih):
+  Imputer (median, mengisi gas yang kosong)
+  -> VectorAssembler
+  -> StandardScaler (withMean = true, withStd = true)
+  -> LinearSVC (maxIter = 100, regParam = 0,1 untuk model utama)
+Pembagian: latih = tahun <= 2022 (18.801 baris; label 0 = 8.057,
+           label 1 = 10.744); uji = tahun 2025 (8.345 baris; label 0 =
+           2.962, label 1 = 5.383).
+Baseline (selalu menebak "tidak layak"): accuracy uji = 0,6451.
+
+Hasil pada data uji 2025:
+  skenario                  reg   acc    prec_1 rec_1  f1_1   auc
+  gas saja                  0,1   0,617  0,724  0,655  0,688  0,676
+  gas + bulan mentah 1-12   0,1   0,604  0,724  0,623  0,670  0,662
+  gas + musim siklik        0,01  0,740  0,854  0,720  0,781  0,811
+  gas + musim siklik (UTAMA)0,1   0,733  0,865  0,693  0,770  0,816
+  gas + musim siklik        1,0   0,653  0,650  0,999  0,788  0,816
+  (prec_1, rec_1, f1_1 = untuk kelas 1 "tidak layak")
+
+Model utama dipilih (regParam 0,1) sebelum melihat data uji. Baris lain
+adalah uji sensitivitas.
+
+Confusion matrix model utama (baris = sebenarnya, kolom = prediksi):
+                 prediksi 0   prediksi 1
+  sebenarnya 0      2.381         581
+  sebenarnya 1      1.650       3.733
+
+Koefisien (fitur terstandarisasi; tanda + mendorong ke "tidak layak"):
+  bulan_cos 0,5989 | bulan_sin 0,4486 | no2 0,3608 | co 0,2284 |
+  o3 0,1682 | so2 0,0855 | intercept 0,2257
+
+Cara menafsirkan (bahan artikel):
+  1. Model utama (0,733) mengalahkan baseline (0,645), selisih sekitar 9
+     poin persentase.
+  2. Bulan 1-12 biasa malah di bawah baseline (0,604); dengan sin/cos
+     naik menjadi 0,733. Bulan harus diperlakukan melingkar.
+  3. Tanpa musim, fitur gas lemah (0,617, di bawah baseline).
+  4. regParam 1,0 membuat model runtuh: recall 0,999 tetapi accuracy
+     0,653; hampir selalu menebak "tidak layak".
+  5. KELEMAHAN: 1.650 hari yang sebenarnya tidak layak diprediksi
+     layak (recall 0,693). Model meleset di sisi yang paling
+     berbahaya untuk kesehatan.
+  6. Uji pada 2025 sekaligus menguji pergeseran waktu (ada celah
+     2023-2024) dan perbedaan stasiun, sehingga akurasi bukan jaminan
+     untuk tahun berikutnya.
+
+
+=====================================================================
+8. EKSPERIMEN SKALA DATA (SKRIP 04)
+=====================================================================
+[TERVERIFIKASI dari hasil_04.txt]
+Lingkungan: Spark 3.5.1, master local[*], paralelisme 12, 3 ulangan
+(dilaporkan rata-rata). Catat spesifikasi laptop saat menulis artikel
+(RAM, prosesor); waktu bergantung pada mesin.
+
+  skenario                    baris      olah (dtk)  latih (dtk)
+  A. Subset nyata
+    1 kota (Delhi)            6.396      0,24        6,03
+    5 kota teratas            12.843     0,12        3,52
+    semua stasiun             27.146     0,19        3,92
+  B. Replikasi data (semua stasiun)
+    replikasi 1x              27.146     0,31        3,76
+    replikasi 10x             271.460    0,20        4,43
+    replikasi 50x             1.357.300  0,19        6,90
+    replikasi 100x            2.714.600  0,20        10,33
+  Lima kota teratas menurut jumlah data: Delhi, Jaipur, Bengaluru,
+  Hyderabad, Howrah.
+
+Cara membaca:
+  - Pada data kecil (sampai sekitar 271 ribu baris) waktu hampir datar,
+    karena yang dominan adalah biaya tetap Spark (penjadwalan, 100
+    iterasi), bukan jumlah data.
+  - Kenaikan baru jelas di 50x dan 100x, tetapi jauh lebih lambat
+    daripada kenaikan data (100x data -> sekitar 2,7x waktu latih).
+  - Waktu olah (agregasi) hampir tidak berubah.
+  - "1 kota" lebih lambat daripada "semua stasiun" (6,03 vs 3,92 dtk).
+    [BELUM DIKETAHUI] penyebabnya. Skrip 04 sudah punya putaran
+    pemanasan (melatih 2.000 baris sebelum pengukuran), jadi pemanasan
+    JVM saja kemungkinan bukan penjelasan penuh. Kemungkinan lain:
+    skenario pertama ikut menanggung pembacaan Parquet pertama kali
+    pada data penuh. Cara menguji: ubah urutan skenario atau ulangi
+    dengan REPS lebih besar, lalu lihat apakah skenario yang diukur
+    pertama selalu paling lambat.
+  - Data replikasi hanya salinan: eksperimen ini menguji WAKTU PROSES,
+    bukan kualitas model.
+
+
+=====================================================================
+9. INDEKS AQI PER KOTA 2019-2025 (KOTA TERBURUK)
+=====================================================================
+[HITUNG ULANG - skripnya belum ada di repo]
+
+Tujuan: satu angka AQI per kota untuk seluruh periode data, agar
+terlihat kota dengan udara terburuk.
+Metode : rata-rata PM2.5 semua hari milik kota -> AQI (rumus bagian 5).
+         Syarat "minimal 2 gas" TIDAK dipakai karena indeks ini hanya
+         membutuhkan PM2.5. Hasilnya memakai 42.737 hari, 88 stasiun,
+         52 kota (semua kota kembali). Hanya 2 kota < 200 hari.
+         Tidak terpengaruh masalah satuan gas (bagian 12).
+
+Peringkat terburuk (AQI kota; rata PM2.5; persen tidak layak; hari):
+  1  Gurugram       187  107,1  89,3     84  (hanya 2025, data tipis)
+  2  Delhi          185  104,4  79,0  10.416  (2019-2022, 2025)
+  3  Greater Noida  178   93,6  73,4    650  (2019-2022)
+  4  Muzaffarpur    178   94,3  68,7    674  (2019-2022)
+  5  Lucknow        178   93,6  77,9    741  (2019-2022)
+  6  Ghaziabad      171   84,3  66,3    300  (2025)
+  7  Panchkula      169   80,9  83,7     92  (hanya 2025, data tipis)
+  8  Singrauli      168   79,4  72,0    739  (2019-2022)
+Terbaik: Thiruvananthapuram 73, Tirupati 81, Chikkaballapur 83,
+Chennai 84.
+
+Kesimpulan yang aman: di antara kota dengan data cukup, DELHI paling
+buruk (AQI kota sekitar 185, kategori Tidak Sehat). Gurugram dan
+Panchkula tidak boleh dijadikan kesimpulan (84 dan 92 hari, hanya 2025).
+
+Skrip: scripts/05_peringkat_kota.py (ada di paket_6_parameter.zip).
+Sudah dijalankan pada data asli dan hasilnya cocok: 52 kota, 42.737
+hari-stasiun, Delhi 185, Thiruvananthapuram 73. Angka AQI di skrip bisa
+berbeda 1 poin dari tabel di atas pada beberapa kota karena skrip
+membulatkan rata-rata PM2.5 ke 1 desimal sebelum menghitung AQI.
+
+Peringatan keadilan perbandingan:
+  - Periode data berbeda antar kota: ada yang hanya 2019-2022, ada
+    yang hanya 2025; hanya Delhi dan Howrah punya keduanya. 2021 dan
+    2025 bernilai PM2.5 tinggi, sehingga kota yang hanya punya salah
+    satunya bisa tampak lebih buruk/baik karena tahunnya.
+  - Kota dengan data kurang dari satu tahun bisa condong ke musim
+    tertentu (musim dingin jauh lebih kotor daripada Juli).
+  - AQI kota dihitung dari RATA-RATA PM2.5 (bukan rata-rata AQI harian);
+    tulis ini di metode.
+  Saran: buat versi pembanding terpisah untuk kota ber-data 2019-2022
+  dan untuk kota ber-data 2025.
+
+
+=====================================================================
+10. CARA MENJALANKAN DARI NOL
+=====================================================================
+Prasyarat: Docker Desktop (status Running), Git. Perintah di bawah
+untuk Git Bash (Windows). Di PowerShell tidak perlu baris
+MSYS_NO_PATHCONV.
+
+Tidak butuh API key OpenAQ, karena data sudah ada di data_in/.
+API key hanya perlu jika ingin mengunduh ulang data.
+
+Langkah 0 - Ambil repo dan siapkan:
+    git clone https://github.com/kingslimit/kualitas-udara.git
+    cd kualitas-udara
+    export MSYS_NO_PATHCONV=1        # PENTING di Git Bash (bagian 11)
+    ls scripts                       # harus ada verify_hdfs.py, 01..04
+
+Langkah 1 - Jalankan Hadoop dan Spark:
+    docker compose up -d
+    docker ps                        # namenode, datanode, spark = Up
+    docker exec spark pip install numpy    # dibutuhkan MLlib
+  Cek: buka http://localhost:9870 -> tab Datanodes: 1 node, Safemode off.
+  Cek mount: docker exec spark ls /data  (ada 2 file CSV)
+             docker exec spark ls /scripts (ada 5 file .py)
+
+Langkah 2 - Unggah data ke HDFS:
+    docker exec namenode hdfs dfs -mkdir -p /user/king/airquality/raw_in
+    docker exec namenode hdfs dfs -put -f /data/openaq_measurements.csv /user/king/airquality/raw_in/
+    docker exec namenode hdfs dfs -put -f /data/openaq_locations.csv /user/king/airquality/raw_in/
+    docker exec namenode hdfs dfs -ls -h /user/king/airquality/raw_in
+    docker exec namenode hdfs fsck /user/king/airquality/raw_in -files -blocks
+  Harapan: 2 file (24,3 M dan 16,6 K); fsck: HEALTHY, 2 blok,
+  replikasi 1, Missing 0, Corrupt 0.
+  Bukti: screenshot ls, fsck, dan http://localhost:9870 ->
+  Utilities -> Browse the file system.
+
+Langkah 3 - Verifikasi Spark membaca HDFS:
+    docker exec spark /opt/spark/bin/spark-submit /scripts/verify_hdfs.py 2>&1 | grep -v INFO
+  Harapan: 258.884 baris measurements, 89 locations, 89 stasiun,
+  2019-01-02 s/d 2025-12-31, baris per tahun tanpa 2023-2024.
+
+Langkah 4 - Bersihkan dan beri label:
+    docker exec spark /opt/spark/bin/spark-submit /scripts/01_bersih_label.py 2>&1 | grep -v INFO | tee hasil_01.txt
+  Harapan: 27.146 baris model, 57 stasiun, 35 kota. Hasil ke clean_in.
+    docker exec namenode hdfs dfs -ls -h /user/king/airquality/clean_in
+
+Langkah 5 - Analisis Spark SQL:
+    docker exec spark /opt/spark/bin/spark-submit /scripts/02_analisis.py 2>&1 | grep -v INFO | tee hasil_02.txt
+  Harapan: Delhi rata-rata PM2.5 102,3; Juli 23,7% vs Desember 89,6%.
+    docker exec namenode hdfs dfs -ls -h /user/king/airquality/hasil_kota
+
+Langkah 6 - Model:
+    docker exec spark /opt/spark/bin/spark-submit /scripts/03_model.py 2>&1 | grep -v INFO | tee hasil_03.txt
+  Harapan: accuracy model utama 0,733; baseline 0,645.
+
+Langkah 7 - Skala (3-8 menit):
+    docker exec spark /opt/spark/bin/spark-submit /scripts/04_skala.py 2>&1 | grep -v INFO | tee hasil_04.txt
+  Versi cepat untuk percobaan: docker exec -e REPS=1 spark ... (angka
+  artikel tetap pakai default 3 ulangan).
+
+Mematikan / menyalakan lagi:
+    docker compose stop     # data HDFS tetap ada (tersimpan di volume)
+    docker compose up -d
+    docker compose down -v  # HATI-HATI: menghapus seluruh isi HDFS
+  Jika container Spark dibuat ulang, pasang lagi numpy.
+
+Mengunduh ulang data (opsional, butuh API key):
+    export OPENAQ_API_KEY="isi_key_sendiri"   # JANGAN ditulis di file
+    python cek_kota_india.py
+    python ambil_data_india.py --limit 3      # uji kecil dulu
+    python ambil_data_india.py                # penuh
+
+
+=====================================================================
+11. MASALAH YANG PERNAH MUNCUL DAN SOLUSINYA
+=====================================================================
+ 1. "ls: cannot access 'C:/Program Files/Git/data'" dan
+    "mkdir: No FileSystem for scheme "C""
+    Sebab: Git Bash mengubah teks berawalan "/" menjadi path Windows.
+    Solusi: export MSYS_NO_PATHCONV=1 (setiap membuka Git Bash baru),
+    atau permanen: echo 'export MSYS_NO_PATHCONV=1' >> ~/.bashrc
+    atau pakai PowerShell.
+
+ 2. "python3: can't open file '/scripts/verify_hdfs.py'"
+    Sebab: file belum ada di folder scripts (folder kosong atau nama
+    berbeda). Cek dengan: ls scripts dan docker exec spark ls /scripts.
+    Solusi: salin file dengan nama persis, lalu cek lagi.
+
+ 3. Menempel blok "cat > file << EOF" di terminal bisa terpotong.
+    Solusi: buat file lewat editor (notepad scripts/nama.py), tempel,
+    simpan; pastikan ekstensi bukan .py.txt.
+
+ 4. "No module named numpy" saat melatih model.
+    Solusi: docker exec spark pip install numpy
+
+ 5. Pesan yang AMAN diabaikan:
+    - INFO sasl.SaslDataTransferClient ... (informasi Hadoop)
+    - WARN NativeCodeLoader (library native Hadoop tidak dipakai)
+    - WARN MemoryManager: Total allocation exceeds 95%
+      (memori saat menulis Parquet; hasil tetap tersimpan)
+    - WARN WindowExec: No Partition Defined for Window operation
+      (analisis 3a; data kecil, tidak masalah)
+    - WARN InstanceBuilder ... JNIBLAS (BLAS native tidak ada)
+
+ 6. Datanode tidak muncul di halaman 9870.
+    Solusi: docker compose down -v lalu docker compose up -d
+    (menghapus isi HDFS; unggah ulang data).
+
+ 7. Saat pertama dijalankan, HDFS sudah menunjukkan "7 files, 2 blocks,
+    3,44 MB" padahal belum ada unggahan kita. Kemungkinan sisa
+    percobaan sebelumnya di volume Docker. [DUGAAN] Tidak mengganggu
+    hasil.
+
+ 8. Ukuran openaq_measurements.csv di laptop (25.531.678 byte) berbeda
+    dari di GitHub (25.272.793 byte). Selisihnya 258.885 byte = jumlah
+    baris: akhir baris Windows (CRLF) vs Linux (LF). Isi sama; Spark
+    membaca 258.884 baris dengan benar.
+
+
+=====================================================================
+12. KETERBATASAN DAN TEMUAN YANG HARUS DIJUJURKAN DI ARTIKEL
+=====================================================================
+12.1 Data 2023 dan 2024 kosong [BELUM DIKETAHUI penyebabnya]
+  Yang ada hanya 2019, 2020, 2021, 2022, 2025. Uji kecil ke API OpenAQ
+  memakai stasiun 17, 50, 235, tetapi stasiun itu justru tidak punya
+  data 2019-2022, jadi tidak mewakili. LANGKAH BERIKUT: uji satu
+  stasiun yang punya data 2019-2022 (misalnya 407 atau 5542) untuk
+  rentang 2023-2024. Jika ada data di sana, kemungkinan ada bug pada
+  pengambilan (misalnya paginasi di ambil_data_india.py); jika tidak,
+  celah ada di sumber. Sampai diuji, tulis sebagai keterbatasan dan
+  jangan dijelaskan dengan dugaan.
+
+12.2 "Stasiun lengkap" ditentukan dari metadata, bukan data harian
+  [DUGAAN, berdasarkan isi india_lengkap_sejak.csv]
+  File itu mencatat sensor stasiun 17 (R K Puram, Delhi) punya PM2.5
+  dari 2016-02-05 sampai 2026-12-03, padahal data yang terunduh tidak
+  memuat satu pun baris PM2.5 untuk stasiun 17. Kemungkinan besar
+  kriteria "lengkap" hanya melihat tanggal pertama dan terakhir sensor,
+  sehingga stasiun terlihat lengkap di atas kertas padahal data
+  hariannya tidak tumpang tindih. Ini menjelaskan mengapa 86 dari 89
+  stasiun punya kelima parameter, tetapi hanya 1.236 stasiun-hari
+  (sekitar 1,5% dari 84.448) yang punya kelimanya sekaligus.
+  Catatan: angka "1,2%" di dokumen penjelasan lama perlu dicek
+  penyebutnya.
+
+12.3 Sensor PM2.5 dan gas aktif pada periode berbeda
+  Lihat bagian 4. Hasilnya 32 stasiun dan 17 kota gugur di data model.
+
+12.4 Satuan gas 2025 mencurigakan [DUGAAN KUAT, BELUM TERKONFIRMASI]
+  Temuan:
+    - Label "ppb" hanya muncul di 2025 (data uji); label "ug/m3" hanya
+      di 2019-2022. Tidak ada stasiun yang punya dua satuan.
+    - CO berlabel "ppb" bernilai tengah 0,83: mustahil sebagai ppb,
+      lebih mirip mg/m3 atau ppm. CO berlabel ug/m3 (2019-2022)
+      bernilai tengah sekitar 630.
+    - Median NO2 dan SO2 mentah 2025 (25,3 dan 9,5) hampir sama dengan
+      angka ug/m3 2019-2022 (23,1 dan 10,7), sehingga label "ppb"
+      mungkin keliru dan angkanya sudah ug/m3.
+  Akibat setelah konversi di skrip 01 (median di data model):
+      Tahun   CO     NO2    SO2
+      2019    589    22,9   11,5
+      2020    564    21,6   11,4
+      2021    667    28,8   12,1
+      2022    553    20,0   11,7
+      2025    ~1     51,0   25,4     <- data uji
+    Skala CO tahun uji sekitar 600x lebih kecil, NO2 dan SO2 sekitar 2x
+    lebih besar daripada data latih. Jika benar, ini bisa ikut
+    menjelaskan lemahnya fitur gas dan recall model.
+  LANGKAH BERIKUT: periksa definisi satuan sensor 2025 di OpenAQ/CPCB
+  (CPCB umumnya melaporkan CO dalam mg/m3 dan gas lain dalam ug/m3).
+  Setelah terkonfirmasi, jalankan ulang skrip 01 dan 03 dengan koreksi
+  dan bandingkan hasilnya. Jangan mengubah apa pun sebelum
+  terkonfirmasi.
+  Peringkat kota (bagian 9) dan analisis PM2.5 tidak terpengaruh,
+  karena PM2.5 selalu ug/m3.
+
+12.5 Fitur gas banyak yang diisi median
+  Syarat hanya "minimal 2 gas", jadi pada banyak baris sampai dua gas
+  diisi median oleh Imputer, bukan nilai asli. Dari 27.146 baris
+  hanya sekitar 1.070 yang punya keempat gas [HITUNG ULANG]. Ini
+  melemahkan sinyal gas. Laporkan persen nilai yang diimputasi.
+
+12.6 Stasiun di data latih dan uji tidak sama persis
+  Sekitar 27 stasiun pada 2019-2022 dan 30 pada 2025. Hitung berapa
+  stasiun yang muncul di keduanya; jika tumpang tindihnya kecil, hasil
+  uji juga mengukur perbedaan stasiun, bukan hanya perbedaan waktu.
+
+12.7 Delhi mendominasi
+  16 dari 57 stasiun data model (dan 24 dari 88 stasiun di indeks
+  kota). Kota lain umumnya satu stasiun.
+
+12.8 Recall kelas "tidak layak" 0,693
+  Sekitar 31% hari tidak layak tidak terdeteksi (1.650 dari 5.383).
+  Bahas trade-off precision vs recall; dapat dicoba menurunkan
+  threshold atau memberi bobot kelas.
+
+12.9 Pilihan desain yang harus dijelaskan (keputusan kelompok)
+  Coverage minimal 50%; PM2.5 wajib; minimal 2 gas (MIN_FITUR = 2);
+  batas nilai wajar; AQI US EPA 2024 (bukan CPCB). Fitur hari dalam
+  minggu dibuang karena koefisiennya kecil; tulis bahwa itu keputusan
+  setelah eksplorasi.
+
+12.10 Lisensi data belum dicek (bagian 3).
+
+12.11 Label berasal dari PM2.5 dan sebagian besar kekuatan prediksi
+  berasal dari musim, bukan dari gas. Jangan mengklaim bahwa gas
+  "memprediksi" kualitas udara tanpa menyebut ini.
+
+
+=====================================================================
+13. BEKAL JIKA DOSEN BERTANYA
+=====================================================================
+Kenapa India?
+  Stasiun dengan data lengkap terbanyak (198 dibanding Spanyol 74 dan
+  AS 58); Indonesia 0.
+Kenapa label dari AQI?
+  Standar yang dikenal publik dengan kategori yang jelas.
+Kenapa AQI US, bukan CPCB?
+  Batas AQI US sudah diverifikasi (EPA 2024). Tulis alasan ini di
+  metode.
+Kenapa hanya PM2.5 untuk AQI?
+  Polutan lain butuh rata-rata 1 jam/8 jam, data kita rata-rata harian.
+Kenapa PM2.5 bukan fitur?
+  Menghindari kebocoran label.
+Kenapa pembagian berdasarkan waktu?
+  Meniru kasus nyata: memprediksi data baru dari data lama.
+Kenapa bulan memakai sin/cos?
+  Bulan bersifat melingkar. Bulan 1-12 biasa membuat Desember dan
+  Januari tampak berjauhan; hasilnya malah di bawah baseline (0,604).
+Kenapa 258.884 baris menjadi 27.146?
+  Lima filter pada bagian 4. Penyebab utamanya sensor PM2.5 dan gas
+  aktif di periode berbeda.
+Kenapa HDFS?
+  Penyimpanan terdistribusi; Spark membaca langsung dari
+  hdfs://namenode:9000/... dan bukti ada di fsck.
+Apa itu Linear SVC?
+  Lihat bagian 7.
+Kenapa waktu latih tidak naik pada data kecil?
+  Overhead tetap Spark mendominasi; kenaikan baru terlihat di 50x-100x.
+Apa kelemahan model?
+  Recall 0,693, bergantung pada musim, celah 2023-2024, satuan gas
+  2025 belum terkonfirmasi.
+
+
+=====================================================================
+14. YANG BELUM DIKERJAKAN DAN SARAN KELANJUTAN
+=====================================================================
+Wajib sebelum dikumpulkan:
+  [ ] Cek lisensi OpenAQ/CPCB (jangan mengarang)
+  [ ] Kumpulkan screenshot bukti: docker ps, HDFS ls dan fsck,
+      localhost:9870 (Datanodes dan Browse file system), keluaran
+      tiap skrip 01-04
+  [ ] Selidiki celah 2023-2024 (bagian 12.1)
+  [ ] Konfirmasi satuan gas 2025 (bagian 12.4)
+  [ ] Tulis artikel (latar belakang, data, metode AQI, hasil,
+      keterbatasan)
+  [ ] Presentasi/demo; setiap anggota harus paham alurnya
+  [ ] Pembagian kontribusi anggota
+
+Merapikan repo:
+  [ ] Hapus data_in/openaq_measurements_test.csv (atau .gitignore)
+  [ ] Tambah README.md, folder docs/ (dokumen ini), hasil/ (hasil_*.txt),
+      bukti/ (screenshot)
+  [ ] Perbaiki komentar "cek_lengkap_sejak.py" di ambil_data_india.py
+  [ ] Gunakan pesan commit yang jelas (bukan "HALO" atau "hasil")
+
+Opsional:
+  [ ] Skrip indeks AQI per kota (bagian 9) agar menjadi hasil resmi
+  [ ] Kartu per kota (seperti tampilan aplikasi AQI) dari Python:
+      AQI kota, kategori, polutan utama PM2.5, jumlah stasiun dan
+      kontributor. Suhu, angin, dan kelembapan TIDAK ada di data kita.
+  [ ] MongoDB untuk menyimpan ringkasan per kota (container mongo di
+      docker-compose + pymongo). Bukan syarat dari alur dosen.
+  [ ] Uji ablasi tambahan: model hanya musim, hanya gas, gabungan
+  [ ] Uji koreksi satuan gas dan bandingkan metrik
+  [ ] Uji MIN_FITUR = 1 untuk melihat berapa stasiun yang kembali
+
+
+=====================================================================
+15. GLOSARIUM
+=====================================================================
+AQI (Air Quality Index)  Indeks 0-500 yang mengubah konsentrasi polutan
+                         menjadi kategori mudah dipahami.
+PM2.5                    Partikel halus berdiameter <= 2,5 mikrometer;
+                         polutan utama pada data ini. Satuan ug/m3.
+NO2, O3, SO2, CO         Nitrogen dioksida, ozon, sulfur dioksida,
+                         karbon monoksida (gas, dipakai sebagai fitur).
+ppb, ug/m3               Satuan konsentrasi (bagian per miliar; mikrogram
+                         per meter kubik).
+Coverage                 Persen jam yang terukur dalam sehari.
+Format long / wide       Long: satu baris per sensor-hari. Wide: satu
+                         baris per stasiun-hari dengan kolom tiap polutan.
+HDFS                     Sistem berkas terdistribusi Hadoop; menyimpan
+                         data di blok dan direplikasi.
+Apache Spark / MLlib     Mesin pemrosesan data terdistribusi / pustaka
+                         machine learning-nya.
+Parquet                  Format kolom terkompresi untuk data olahan.
+Linear SVC               Support Vector Classifier linear: bidang pemisah
+                         dengan margin maksimum.
+Regularisasi (regParam)  Penalti agar model tidak terlalu kompleks;
+                         terlalu besar membuat model runtuh.
+Kebocoran label          Memakai informasi yang menyusun label sebagai
+                         fitur, sehingga hasil tampak bagus secara palsu.
+Baseline                 Tebakan paling sederhana (selalu kelas
+                         mayoritas) sebagai pembanding.
+Accuracy                 Persen tebakan benar.
+Precision (kelas 1)      Dari yang diprediksi "tidak layak", berapa yang
+                         benar.
+Recall (kelas 1)         Dari yang sebenarnya "tidak layak", berapa yang
+                         terdeteksi.
+F1                       Rata-rata harmonik precision dan recall.
+AUC                      Kemampuan memisahkan dua kelas (0,5 = acak,
+                         1 = sempurna).
+Confusion matrix         Tabel tebakan vs kenyataan.
+Imputasi median          Mengisi nilai kosong dengan median data latih.
+StandardScaler           Menyamakan skala fitur (rata-rata 0, simpangan 1).
+Replikasi data           Menggandakan data untuk menguji waktu proses.
+
+
+=====================================================================
+16. KEAMANAN DAN RUJUKAN
+=====================================================================
+Keamanan:
+  - API key OpenAQ jangan pernah ditulis di file, docker-compose,
+    commit, chat, atau screenshot. Simpan hanya di environment
+    variable. Jika pernah bocor, buat key baru dan hapus yang lama.
+  - Pemeriksaan isi repo pada 16 Des 2026 tidak menemukan kunci API.
+  - Repo berstatus publik; semua file di dalamnya bisa dibaca siapa pun.
+
+Rujukan:
+  - OpenAQ API v3: https://docs.openaq.org
+  - 40 CFR Part 58, Appendix G - Uniform Air Quality Index (AQI) and
+    Daily Reporting (tabel batas AQI, revisi 2024):
+    https://www.law.cornell.edu/cfr/text/40/appendix-G_to_part_58
+  - US EPA, Technical Assistance Document for the Reporting of Daily
+    Air Quality (AQI) - panduan resmi perhitungan AQI.
+  - Apache Spark 3.5.1 MLlib (LinearSVC, Imputer, StandardScaler).
+
+=====================================================================
+AKHIR DOKUMEN
+=====================================================================

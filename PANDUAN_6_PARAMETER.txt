@@ -1,0 +1,375 @@
+=====================================================================
+PANDUAN PERUBAHAN DATA MENJADI 6 PARAMETER (TAMBAH PM10)
+Proyek Kualitas Udara India - Big Data UNESA, Kelompok 8
+=====================================================================
+Disusun: 17 Desember 2026
+Repo   : https://github.com/kingslimit/kualitas-udara
+Pasangan dokumen ini: DOKUMENTASI_PROYEK.txt (penjelasan proyek versi
+5 parameter). Baca dokumen itu dulu jika baru bergabung.
+
+Tanda yang dipakai:
+  [SUDAH DIUJI]   dijalankan dan hasilnya diperiksa.
+  [DIUJI SINTETIS] dijalankan dengan data PM10 BUATAN hanya untuk
+                  memastikan skrip tidak error. Angka hasilnya TIDAK
+                  BERARTI apa-apa dan tidak boleh dipakai di artikel.
+  [BELUM DIUJI]   tidak bisa dijalankan di lingkungan penyusun.
+
+
+=====================================================================
+1. APA YANG BERUBAH, DAN ASUMSINYA
+=====================================================================
+Data diubah dari 5 parameter (pm25, o3, no2, co, so2) menjadi 6
+parameter dengan menambah PM10.
+
+ASUMSI (harap dikonfirmasi): parameter keenam = PM10. Jika bukan,
+lihat bagian 9.
+
+KEPUTUSAN DESAIN yang dipakai di paket ini:
+  - PM10 dipakai sebagai FITUR model (bersama NO2, O3, SO2, CO, dan
+    musim).
+  - LABEL tetap dari PM2.5 (AQI PM2.5). Jadi tidak ada kebocoran
+    label, dan definisi "layak / tidak layak" tidak berubah.
+  - Syarat "minimal 2 gas" tetap menghitung GAS saja (NO2, O3, SO2, CO).
+    PM10 tidak ikut dihitung di syarat itu, supaya aturan penyaringan
+    sama dengan versi 5 parameter dan hasilnya bisa dibandingkan.
+  - Batas nilai wajar PM10 = 2.000 ug/m3 (keputusan kelompok; batas
+    PM2.5 = 1.000). Nilai di atasnya dibuang sebagai nilai sampah.
+  - PM10 sudah berstatus ug/m3, tidak perlu konversi satuan
+    (konfirmasi di bagian 5, langkah 6).
+
+Pilihan lain yang TIDAK diterapkan (bagian 7): PM10 ikut menentukan
+label.
+
+PERINGATAN KONSEP (jelaskan di artikel):
+  PM10 dan PM2.5 diukur oleh alat dan periode yang hampir sama, dan
+  nilainya sangat berkaitan (PM2.5 adalah bagian dari PM10). Karena itu
+  akurasi model hampir pasti naik cukup banyak setelah PM10 ditambah.
+  Itu sah, tetapi bukan bukti bahwa model "lebih paham kualitas udara".
+  Itu sekadar karena fitur barunya mirip dengan bahan pembuat label.
+  Percobaan di skrip 03 sengaja memisahkan "gas saja", "PM10 saja",
+  dan "gas + PM10" supaya kontribusi PM10 terlihat jelas.
+
+
+=====================================================================
+2. FILE YANG DIUBAH
+=====================================================================
+Seluruh file ada di paket_6_parameter.zip, dengan susunan folder yang
+sama seperti repo. Ekstrak ke folder repo (timpa file lama).
+
+  cek_kota_india.py
+    - REQUIRED ditambah "pm10" (jadi 6 parameter wajib).
+    - Teks penjelasan di atas file: "kelima" menjadi "keenam".
+    Dampak: stasiun "lengkap" harus punya PM10 juga, jadi jumlahnya
+    bisa lebih sedikit dari 89.
+
+  ambil_data_india.py
+    - Teks penjelasan diperbarui, dan nama skrip yang salah disebut
+      ("cek_lengkap_sejak.py") dibetulkan menjadi cek_kota_india.py.
+    - Daftar parameter diambil otomatis dari REQUIRED di cek_kota_india.py,
+      jadi PM10 ikut terunduh tanpa mengubah kode lain.
+    - Kolom baru otomatis: sensor_pm10 di openaq_locations.csv.
+
+  scripts/01_bersih_label.py
+    - PARAM (pivot) ditambah "pm10".
+    - Batas nilai wajar: pm10 maks 2.000.
+    - Kolom hasil akhir (clean_in) ditambah "pm10".
+    - MIN_FITUR tetap 2 dan hanya menghitung gas (komentar ditambah).
+    - Label dan rumus AQI TIDAK berubah.
+
+  scripts/02_analisis.py
+    - Korelasi dengan PM2.5 ditambah baris pm10.
+    - Ringkasan per kota (hasil_kota) ditambah kolom rata_pm10.
+
+  scripts/03_model.py
+    - Fitur zat sekarang NO2, O3, SO2, CO, PM10 (variabel ZAT).
+    - Percobaan jadi 8 skenario (lihat bagian 6) dan model utama
+      menjadi "gas + PM10 + musim siklik" (regParam 0,1).
+    - Satu skenario "gas + musim (tanpa PM10)" dipertahankan: hasilnya
+      HARUS sama dengan model utama versi 5 parameter (accuracy 0,733),
+      sebagai pembanding.
+
+  scripts/04_skala.py
+    - Daftar fitur ditambah pm10 (pipeline sama seperti skrip 03).
+
+  scripts/05_peringkat_kota.py   (FILE BARU)
+    - Indeks AQI per kota untuk seluruh periode, diurutkan dari
+      terburuk ke terbaik. Memakai SEMUA hari ber-PM2.5 (filter 1-3
+      saja; tanpa syarat 2 gas) dari data mentah.
+    - Keluaran: tabel di layar dan CSV di
+      hdfs://namenode:9000/user/king/airquality/peringkat_kota
+
+TIDAK diubah: docker-compose.yml, .gitignore, scripts/verify_hdfs.py
+(skrip ini tetap jalan; hanya isinya berubah, ada baris pm10).
+
+
+=====================================================================
+3. APA SAJA YANG SUDAH DAN BELUM DIUJI
+=====================================================================
+  cek_kota_india.py ............. [BELUM DIUJI] hanya dicek sintaksnya
+                                  (compile). Butuh API key OpenAQ dan
+                                  akses internet.
+  ambil_data_india.py ........... [BELUM DIUJI] sama seperti di atas.
+  scripts/01 ... 04 ............. [DIUJI SINTETIS] dijalankan dengan
+                                  PM10 buatan. Hasil: 01 menghasilkan
+                                  27.146 baris, 57 stasiun, 35 kota
+                                  (sama dengan versi 5 parameter karena
+                                  syarat tidak berubah); 02, 03, 04
+                                  berjalan sampai selesai. Skenario
+                                  "gas + musim (tanpa PM10)" di 03
+                                  memberi accuracy 0,733, sama dengan
+                                  hasil lama, jadi perubahan tidak
+                                  merusak versi sebelumnya.
+  scripts/05 .................... [SUDAH DIUJI] pada data ASLI (tidak
+                                  butuh PM10). Hasil: 52 kota, 42.737
+                                  hari-stasiun; Delhi AQI 185,
+                                  Thiruvananthapuram 73 (terendah).
+
+Angka PM10 hasil uji sintetis TIDAK dicantumkan di sini karena
+datanya buatan. Angka asli baru ada setelah Anda menjalankan langkah
+di bagian 5.
+
+
+=====================================================================
+4. SEBELUM MULAI: HAL YANG PERLU DIPUTUSKAN DAN DICEK
+=====================================================================
+  [ ] Konfirmasi parameter keenam memang PM10.
+  [ ] Siapkan API key OpenAQ (buat sendiri di akun OpenAQ). Simpan
+      HANYA di environment variable, jangan di file, commit, atau chat.
+  [ ] Pahami bahwa jumlah stasiun "lengkap" bisa turun (harus punya 6
+      sensor), dan bahwa "lengkap" di cek_kota_india.py ditentukan dari
+      tanggal pertama/terakhir sensor, bukan dari data harian yang
+      benar-benar ada (lihat DOKUMENTASI_PROYEK.txt, bagian 12.2).
+      Artinya, sensor PM10 yang tercatat aktif belum tentu punya data
+      di tahun yang sama dengan sensor lain.
+  [ ] Amankan hasil lama dulu (langkah 0 di bawah). Hasil versi 5
+      parameter tetap sah sebagai versi sebelumnya.
+
+
+=====================================================================
+5. LANGKAH KERJA (URUT)
+=====================================================================
+Perintah untuk Git Bash. Untuk perintah docker dengan path berawalan
+"/", jalankan dulu: export MSYS_NO_PATHCONV=1
+
+--- Langkah 0. Amankan versi lama ---
+    git tag v5-parameter
+    git push origin v5-parameter
+    mkdir -p arsip_5param
+    cp hasil_0*.txt arsip_5param/
+    cp data_in/openaq_measurements.csv arsip_5param/   # lokal saja
+  (Jangan commit arsip_5param besar ke GitHub; tag git sudah cukup
+  untuk kode dan hasil teks.)
+
+--- Langkah 1. Pasang file baru ---
+  Ekstrak paket_6_parameter.zip ke folder repo, timpa file lama.
+  Cek:
+    ls scripts
+  Harus ada: verify_hdfs.py 01_bersih_label.py 02_analisis.py
+  03_model.py 04_skala.py 05_peringkat_kota.py
+
+--- Langkah 2. Hapus cache unduhan lama (WAJIB) ---
+  Cache lama dibuat untuk 5 parameter. Jika tidak dihapus, sensor yang
+  sudah "selesai" akan dilewati dan metadata lama tidak punya sensor
+  PM10, sehingga PM10 tidak terunduh.
+    rm -f data_in/.locations_cache.json
+    rm -f data_in/.done_sensors.txt
+    rm -f data_in/.failed_sensors.txt
+    rm -f data_in/.lengkap_cache.jsonl
+  (File yang tidak ada akan diabaikan oleh -f.)
+
+--- Langkah 3. Cari stasiun lengkap versi 6 parameter ---
+    export OPENAQ_API_KEY="isi_key_sendiri"
+    python cek_kota_india.py
+  Periksa keluarannya (jumlah stasiun lengkap dan peringkat kota).
+  Catat berapa stasiun yang lolos (sebelumnya 89 terpilih). Hasil
+  menulis data_in/india_location_ids.txt yang baru.
+
+--- Langkah 4. Uji unduh kecil ---
+    python ambil_data_india.py --limit 3
+  Cek isi data_in/openaq_measurements.csv:
+    - kolom parameter memuat "pm10" (selain pm25, o3, no2, co, so2)
+    - openaq_locations.csv punya kolom sensor_pm10 dan terisi
+  Jika pm10 tidak muncul, JANGAN lanjut penuh; periksa Langkah 2
+  (cache) dan nama parameter di OpenAQ.
+
+--- Langkah 5. Unduh penuh ---
+    python ambil_data_india.py
+  Bisa lama (batas 60 request per menit). Jika terputus, jalankan lagi;
+  sensor yang selesai dilewati.
+  Opsional untuk menyelidiki celah 2023-2024: tambahkan
+  --from 2019-01-01 --to 2025-12-31 dan periksa tahun apa saja yang
+  benar-benar ada (lihat DOKUMENTASI_PROYEK.txt bagian 12.1).
+
+--- Langkah 6. Periksa CSV baru SEBELUM masuk HDFS ---
+  Pertanyaan yang harus dijawab dari data baru:
+    a. Berapa baris per parameter dan satuannya? (pm10 harus ug/m3)
+    b. Tahun apa saja yang ada? Apakah 2023-2024 masih kosong?
+    c. Apakah label satuan gas 2025 masih "ppb"? (lihat
+       DOKUMENTASI_PROYEK.txt bagian 12.4; konfirmasi satuan CO, NO2,
+       SO2 tahun 2025 sebelum mempercayai fitur gas.)
+    d. Berapa stasiun dan kota di data baru?
+  Cara cepat setelah data masuk HDFS: jalankan verify_hdfs.py
+  (langkah 8), yang mencetak jumlah baris, baris per tahun, dan baris
+  per polutan dan satuan.
+
+--- Langkah 7. Ganti data di HDFS ---
+    export MSYS_NO_PATHCONV=1
+    docker compose up -d
+    docker exec namenode hdfs dfs -rm -r -f /user/king/airquality/clean_in
+    docker exec namenode hdfs dfs -rm -r -f /user/king/airquality/hasil_kota
+    docker exec namenode hdfs dfs -rm -r -f /user/king/airquality/peringkat_kota
+    docker exec namenode hdfs dfs -put -f /data/openaq_measurements.csv /user/king/airquality/raw_in/
+    docker exec namenode hdfs dfs -put -f /data/openaq_locations.csv /user/king/airquality/raw_in/
+    docker exec namenode hdfs dfs -ls -h /user/king/airquality/raw_in
+    docker exec namenode hdfs fsck /user/king/airquality/raw_in -files -blocks
+  Harapan: dua file baru, fsck HEALTHY. (Ukuran measurements lebih
+  besar daripada 24,3 M karena ada parameter tambahan.)
+  Ambil screenshot baru untuk bukti.
+  Pastikan skrip baru terlihat di container:
+    docker exec spark ls /scripts
+    docker exec spark pip install numpy
+
+--- Langkah 8. Jalankan seluruh skrip, simpan hasilnya ---
+    docker exec spark /opt/spark/bin/spark-submit /scripts/verify_hdfs.py 2>&1 | grep -v INFO | tee hasil_00.txt
+    docker exec spark /opt/spark/bin/spark-submit /scripts/01_bersih_label.py 2>&1 | grep -v INFO | tee hasil_01.txt
+    docker exec spark /opt/spark/bin/spark-submit /scripts/02_analisis.py 2>&1 | grep -v INFO | tee hasil_02.txt
+    docker exec spark /opt/spark/bin/spark-submit /scripts/03_model.py 2>&1 | grep -v INFO | tee hasil_03.txt
+    docker exec spark /opt/spark/bin/spark-submit /scripts/04_skala.py 2>&1 | grep -v INFO | tee hasil_04.txt
+    docker exec spark /opt/spark/bin/spark-submit /scripts/05_peringkat_kota.py 2>&1 | grep -v INFO | tee hasil_05.txt
+  (Skrip 04 memakan 3-8 menit. Untuk percobaan: docker exec -e REPS=1 spark ...)
+
+--- Langkah 9. Perbarui dokumentasi dan repo ---
+  - Ganti semua angka di DOKUMENTASI_PROYEK.txt (bagian 3, 4, 6, 7, 8,
+    9) dengan hasil baru; ubah judul "5 parameter" menjadi "6
+    parameter" di tempat yang perlu.
+  - Commit dengan pesan yang jelas, misalnya:
+      git add cek_kota_india.py ambil_data_india.py scripts/ hasil_0*.txt
+      git commit -m "Tambah PM10 (6 parameter), skrip peringkat kota"
+  - Pastikan tidak ada kunci API di file apa pun sebelum commit.
+
+
+=====================================================================
+6. APA YANG AKAN TERLIHAT DI SKRIP 03 (MODEL)
+=====================================================================
+Skrip 03 sekarang memakai 8 skenario pada data uji 2025:
+
+  1. gas saja (tanpa PM10)           reg 0,1
+  2. PM10 saja                       reg 0,1
+  3. gas + PM10                      reg 0,1
+  4. gas + bulan mentah 1-12         reg 0,1
+  5. gas + musim (tanpa PM10)        reg 0,1   <- pembanding versi lama
+  6. gas + PM10 + musim siklik       reg 0,01
+  7. gas + PM10 + musim siklik       reg 0,1   <- MODEL UTAMA
+  8. gas + PM10 + musim siklik       reg 1,0
+
+Cara memeriksa bahwa semuanya benar:
+  - Skenario 5 hanya valid sebagai pembanding jika datanya sama dengan
+    versi lama. Jika jumlah stasiun/baris berubah karena data baru,
+    angkanya bisa berbeda dari 0,733 (itu wajar). Di data lama
+    skenario ini memberi accuracy 0,733.
+  - Bandingkan 5 dengan 7: selisihnya adalah kontribusi PM10.
+  - Bandingkan 2 dengan 1: PM10 saja vs gas saja.
+  - Baseline (tebak kelas mayoritas) tetap dicetak.
+
+Cara menafsirkan (jujur):
+  - Jika PM10 sangat meningkatkan akurasi, itu karena PM10 dan PM2.5
+    diukur bersama dan sangat berkorelasi (lihat korelasi di skrip 02).
+    Tulis ini; jangan menyebutnya "penemuan".
+  - Tetap tampilkan recall kelas "tidak layak": ini yang terpenting
+    untuk kesehatan.
+  - Kekuatan musim vs zat tetap bisa dibaca dari koefisien model
+    utama.
+  - Tabel baru wajib dicantumkan lengkap di artikel (bukan hanya model
+    terbaik).
+
+
+=====================================================================
+7. PILIHAN B (TIDAK DITERAPKAN): PM10 IKUT MENENTUKAN LABEL
+=====================================================================
+Jika kelompok ingin AQI = nilai tertinggi dari AQI PM2.5 dan AQI PM10:
+  - Di 01_bersih_label.py: hitung AQI PM10 (rumus interpolasi yang
+    sama dengan batas PM10 EPA) dan ambil yang terbesar sebagai
+    aqi_pm25 (ganti nama kolom menjadi aqi).
+  - Batas PM10 (rata-rata 24 jam, ug/m3) menurut EPA, yang harus
+    DICOCOKKAN dulu dengan 40 CFR Part 58 Appendix G Tabel 2 sebelum
+    dipakai: 0-54, 55-154, 155-254, 255-354, 355-424, 425-504,
+    505-604 untuk AQI 0-50, 51-100, 101-150, 151-200, 201-300,
+    301-400, 401-500.
+  - PM10 TIDAK BOLEH lagi menjadi fitur (kebocoran label), jadi ZAT di
+    03_model.py dan GAS di 04_skala.py harus dikembalikan tanpa pm10.
+  - Semua tulisan "label dari PM2.5" di dokumentasi harus diubah.
+  - Peringkat kota (05) harus ikut diubah.
+Perubahan ini lebih besar dan belum ada dalam paket.
+
+
+=====================================================================
+8. RISIKO DAN HAL YANG HARUS DICEK
+=====================================================================
+  1. Stasiun lengkap bisa berkurang (butuh 6 sensor). Jika terlalu
+     sedikit, pertimbangkan menurunkan syarat (misalnya PM10 tidak
+     wajib di cek_kota_india.py, hanya diambil jika ada).
+  2. Masalah lama kemungkinan berulang: sensor beda periode.
+     Syarat "minimal 2 gas" tetap menyingkirkan banyak hari.
+  3. Satuan gas 2025 yang mencurigakan (DOKUMENTASI_PROYEK.txt 12.4)
+     BELUM terselesaikan oleh penambahan PM10. Selesaikan sebelum
+     mempercayai fitur gas.
+  4. Celah 2023-2024 mungkin masih ada. Uji dengan stasiun yang punya
+     data 2019-2022.
+  5. Batas nilai PM10 2.000 ug/m3 adalah keputusan kelompok; jelaskan
+     di artikel. Periksa berapa baris PM10 yang terbuang di hasil_01.
+  6. Waktu unduh bertambah (satu sensor lagi per stasiun).
+  7. Jika data PM10 kosong di data uji (2025) atau data latih, Imputer
+     bisa gagal. Lihat bagian 9.
+  8. Lisensi data tetap harus dicek sendiri (belum diisi).
+
+
+=====================================================================
+9. TROUBLESHOOTING DAN JIKA PARAMETER KEENAM BUKAN PM10
+=====================================================================
+Error: "Surrogate cannot be computed ... all values are null" atau
+"pm10 ... AnalysisException" di 01/03/04.
+  Artinya kolom pm10 kosong seluruhnya atau tidak ada di data. Periksa
+  openaq_measurements.csv: apakah ada baris dengan parameter = pm10,
+  dan apakah raw_in di HDFS sudah diganti dengan data baru
+  (Langkah 7).
+
+PM10 tidak ikut terunduh.
+  Hapus cache (Langkah 2) dan ulangi uji kecil (Langkah 4).
+
+Jika parameter keenam BUKAN PM10 (misalnya "no", "nox", "bc"), ubah
+nama itu di tempat berikut (cari teks "pm10"):
+  cek_kota_india.py   : REQUIRED
+  scripts/01          : batas nilai wajar (dan batasnya!), PARAM,
+                        daftar kolom hasil akhir
+  scripts/02          : korelasi dan kolom rata_pm10
+  scripts/03          : ZAT dan nama skenario
+  scripts/04          : daftar fitur GAS
+  Pastikan satuan parameter baru (konversi di 01 hanya ada untuk
+  no2, so2, co dalam ppb) dan batas AQI jika dipakai untuk label.
+
+Pesan yang aman diabaikan: lihat DOKUMENTASI_PROYEK.txt bagian 11.
+
+
+=====================================================================
+10. MENGEMBALIKAN KE 5 PARAMETER (ROLLBACK)
+=====================================================================
+    git checkout v5-parameter -- cek_kota_india.py ambil_data_india.py scripts/
+  lalu kembalikan openaq_measurements.csv dan openaq_locations.csv dari
+  arsip dan unggah ulang ke HDFS (Langkah 7).
+  Skrip 05_peringkat_kota.py tidak ada di tag lama; ambil dari paket.
+
+
+=====================================================================
+11. DAFTAR PERIKSA AKHIR
+=====================================================================
+  [ ] Data baru sudah diperiksa (parameter, satuan, tahun, stasiun)
+  [ ] HDFS memuat raw_in baru; fsck HEALTHY; screenshot baru
+  [ ] hasil_00.txt sampai hasil_05.txt dibuat dari data BARU
+  [ ] DOKUMENTASI_PROYEK.txt diperbarui dengan angka baru
+  [ ] Tidak ada API key di file atau commit
+  [ ] Lisensi data dicek dan ditulis
+  [ ] Artikel menyebut: PM10 adalah fitur, label tetap dari PM2.5,
+      PM10 mirip PM2.5 (peringatan di bagian 1)
+=====================================================================
+AKHIR PANDUAN
+=====================================================================
